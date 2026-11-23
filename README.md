@@ -1,0 +1,34 @@
+# t3code-quota-ui-windows
+
+Windows UI-only port of [Leobai03/t3code-quota-ui](https://github.com/Leobai03/t3code-quota-ui) v1.4.3 — the T3 Code quota UI patch, made to run on Windows.
+
+Upstream is macOS-only. This port keeps the UI patches and drops the macOS-only parts (Keychain Antigravity isolation, macOS disk-cache cleaner). Details in [PORTING.md](PORTING.md).
+
+## Install (Windows)
+
+```powershell
+winget install T3Tools.T3Code
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+Full instructions, scope, and what is still unverified: [README-WINDOWS.md](README-WINDOWS.md).
+
+## What you get
+
+- Compact 2-column Limits grid, multi-account side-by-side
+- ¥/$ and 中/EN live toggles in Usage
+- Topbar quota pills, model-picker quota badges, burn-rate forecast
+- Stardust V18 starship effort slider + Composer V9 styling
+- Preview-pin annotations, custom API endpoint visibility
+
+## Rollback
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
+```
+
+## Credits
+
+- T3 Code: [pingdotgg/t3code](https://github.com/pingdotgg/t3code) (MIT)
+- Original patch: [Leobai03/t3code-quota-ui](https://github.com/Leobai03/t3code-quota-ui) (MIT) — upstream README kept as [README-UPSTREAM.md](README-UPSTREAM.md)
+- Stardust: [zds-xiaoxin/xiaoxin-t3code](https://github.com/zds-xiaoxin/xiaoxin-t3code) (MIT)
