@@ -1,20 +1,23 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  T3 Code Quota UI — Windows installer (UI-only port).
+  T3 Code Quota UI — Windows installer.
   Based on Leobai03/t3code-quota-ui v1.4.3 (HEAD 2eaab54, 2026-11-23),
   whose install.sh is macOS-only. This port patches the Windows
   install of T3 Code in place: resources\app.asar.
 
-  What it installs (UI only):
+  What it installs:
     - Compact 2-column Limits grid + multi-account side-by-side columns
     - CNY/USD + zh/EN live toggles in Usage
     - Topbar quota pills, model-picker quota badges, burn-rate forecast
     - Stardust V18 starship effort slider + Composer V9 styling
     - Preview-pin annotations, custom API endpoint visibility
-  What it does NOT install (macOS-only, out of scope):
-    - Antigravity dual-account OAuth isolation (macOS Keychain)
-    - macOS disk-cache scan/clean routes + its toolbar button
+    - Antigravity dual-account OAuth isolation (Windows Credential
+      Manager "gemini:antigravity" + per-profile oauth files)
+    - Disk-cache scan/clean routes + toolbar button (Windows
+      %LOCALAPPDATA% / %APPDATA% paths)
+  What it does NOT install:
+    - --build-full (full rebuild from the nanami fork; macOS-only)
 
 .DESCRIPTION
   Run from this project folder, or with -App pointing at your T3 Code
@@ -157,7 +160,30 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-# --- 5. Clear stale compile cache ------------------------------------------
+# --- 5. Antigravity install metadata (harness: null) ----------------------
+# Mirrors install.sh fix_antigravity_install_metadata: the 1.5 Antigravity
+# release metadata check fails without a "harness" key; add null if missing.
+$agyRoot = Join-Path $env:USERPROFILE ".t3\tools\antigravity-acp"
+if (Test-Path $agyRoot) {
+    Get-ChildItem -Path $agyRoot -Recurse -Filter ".install-complete.json" -ErrorAction SilentlyContinue | ForEach-Object {
+        $file = $_.FullName
+        try {
+            $wasReadOnly = $_.IsReadOnly
+            if ($wasReadOnly) { $_.IsReadOnly = $false }
+            $j = Get-Content -Raw $file | ConvertFrom-Json
+            if ($null -eq $j.harness) {
+                $j | Add-Member -NotePropertyName "harness" -NotePropertyValue $null -Force
+                $j | ConvertTo-Json -Compress | Set-Content -Path $file -NoNewline
+                Write-Host "==> Patched install metadata: $file (added harness: null)"
+            }
+            if ($wasReadOnly) { $_.IsReadOnly = $true }
+        } catch {
+            Write-Host "==> Skipped install metadata fix for ${file}: $($_.Exception.Message)"
+        }
+    }
+}
+
+# --- 6. Clear stale compile cache ------------------------------------------
 $cacheDir = Join-Path $App "resources\server-compile-cache"
 if (Test-Path $cacheDir) {
     Get-ChildItem -Path $cacheDir -ErrorAction SilentlyContinue |
@@ -166,12 +192,15 @@ if (Test-Path $cacheDir) {
 
 Write-Host ""
 Write-Host "===================================================================="
-Write-Host "  T3 Code Quota UI (Windows, UI-only) installed!"
+Write-Host "  T3 Code Quota UI (Windows) installed!"
 Write-Host "===================================================================="
 Write-Host "  Patched app : $App"
 Write-Host "  Default UI  : $Lang (switch live via [zh / EN] in Usage)"
 Write-Host "  Currency    : [Y CNY / `$ USD] live toggle in the Usage toolbar"
 Write-Host "  Safe backup : $BackupDir"
+Write-Host ""
+Write-Host "  Also installed: Antigravity dual-account isolation (Credential"
+Write-Host "  Manager) and the disk-cache cleaner (toolbar button)."
 Write-Host ""
 Write-Host "  Next step: start T3 Code again, open Usage / Limits and check"
 Write-Host "  the compact grid, topbar pills and burn forecast."

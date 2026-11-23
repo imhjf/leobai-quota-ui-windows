@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Fake-ASAR verification for the Windows UI-only port.
+ * Fake-ASAR verification for the Windows port.
  *
  * Builds two minimal fake T3 installs in /tmp (never touches a real T3):
  *   /tmp/fake-t3-win/T3 Code/resources/app.asar   (Windows layout)
@@ -11,11 +11,15 @@
  *
  * Asserts (Windows run):
  *   - index.html gets the T3_QUOTA_UI_START block, exactly once, with
- *     cacheCleanerAvailable:false
+ *     cacheCleanerAvailable:true (routes now exist on Windows)
  *   - Limits bundle: 11rem grid -> 8.5rem, text-3xl -> text-xl
- *   - server bundle: custom_api IS injected, but __t3SnapshotAgyOAuth,
- *     __t3_cache_scan and SSH_CONNECTION are NOT (macOS §2/§3 skipped)
- *   - runtime bundle: unchanged, no __t3SyncAgyQuotaAuthV2
+ *   - server bundle: custom_api IS injected, AND §2 (§2 snapshot +
+ *     Windows Credential Manager read via CredReadW / cmdkey) and §3
+ *     (cache routes with %LOCALAPPDATA% / %APPDATA% paths) ARE present
+ *   - runtime bundle: __t3SyncAgyQuotaAuthV2 IS present, with the
+ *     antigravity.exe binary match and the win32 credential branch
+ *   - the injected Windows credential helper and the §3 block are
+ *     syntactically valid (node --check on the extracted regions)
  *   - --dry-run writes nothing; a second run is idempotent
  * Asserts (macOS run, same fake files):
  *   - server bundle DOES get __t3SnapshotAgyOAuth + __t3_cache_scan,
@@ -127,6 +131,53 @@ function runPatcher(args) {
   return execFileSync("node", [PATCHER, ...args], { encoding: "utf8" });
 }
 
+// Extract an injected region from a patched bundle and syntax-check it as
+// a standalone .mjs file (wraps it so top-level `return` and bundle
+// variables resolve). Catches template-escaping bugs in the patcher.
+function checkSyntax(name, code) {
+  const tmpFile = path.join(TMP, "syntax-check.mjs");
+  fs.writeFileSync(tmpFile, code);
+  try {
+    execFileSync("node", ["--check", tmpFile], { encoding: "utf8" });
+    check(name, true);
+  } catch (e) {
+    check(name, false, String(e.stdout || e.stderr || e.message).slice(0, 400));
+  }
+}
+function syntaxCheckWinCredHelper(patchedServer) {
+  const start = patchedServer.indexOf("const __t3DecodeWinCred");
+  const end = patchedServer.indexOf("const __t3SnapshotAgyOAuth");
+  if (start < 0 || end < 0 || end <= start) { check("wincred helper extractable", false); return; }
+  const code = patchedServer.slice(start, end);
+  checkSyntax("wincred helper parses (node --check)", code);
+}
+function syntaxCheckCacheBlock(patchedServer) {
+  const start = patchedServer.indexOf('if (suffix === "__t3_cache_scan"');
+  const endMarker = 'return text$4(JSON.stringify({ freedBytes, removedFiles, items }), { status: 200, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });';
+  const end = patchedServer.indexOf(endMarker);
+  if (start < 0 || end < 0) { check("cache block extractable", false); return; }
+  const inner = patchedServer.slice(start, end + endMarker.length) + "\n\t}"; // close the if (suffix === ...) block
+  // The extracted block declares __fs/__p/__os itself via
+  // process.getBuiltinModule; only stub what it reads from outside.
+  const code = "const text$4 = (s) => s;\n" +
+    "const url = { value: { pathname: '/x', searchParams: new Map([['confirm', '0']]) } };\n" +
+    "const suffix = '__t3_cache_scan';\n" +
+    "function __check() {\n" + inner + "\n}\n";
+  checkSyntax("cache routes block parses (node --check)", code);
+}
+function syntaxCheckRuntimeSync(patchedRuntime) {
+  const start = patchedRuntime.indexOf("const __t3DecodeWinCred");
+  const endMarker = "__t3SyncAgyQuotaAuthV2();";
+  const end = patchedRuntime.lastIndexOf(endMarker);
+  if (start < 0 || end < 0) { check("runtime sync extractable", false); return; }
+  const inner = patchedRuntime.slice(start, end + endMarker.length);
+  const code = "const input = { profileDirectory: '/home/u/.t3/userdata/providers/antigravity/abc' };\n" +
+    "const tokenPath = '/home/u/.t3/userdata/providers/antigravity/abc/antigravity-acp/acp_token.json';\n" +
+    "const generation = 0;\n" +
+    "function __check() {\n" + inner + "\n}\n";
+  checkSyntax("runtime sync block parses (node --check)", code);
+}
+
 fs.rmSync(TMP, { recursive: true, force: true });
 
 // ---- Windows layout --------------------------------------------------------
@@ -149,17 +200,24 @@ const winLimits = win.files["apps/server/dist/client/assets/limits-abc123.js"];
 const winServer = win.files["apps/server/dist/server.mjs"];
 const winRuntime = win.files["apps/server/dist/runtime.mjs"];
 check("index.html injected once", (winIndex.match(/T3_QUOTA_UI_START/g) || []).length === 1);
-check("index.html has cacheCleanerAvailable:false", winIndex.includes("cacheCleanerAvailable: false"));
+check("index.html has cacheCleanerAvailable:true", winIndex.includes("cacheCleanerAvailable: true"));
 check("index.html still has </head> after block", winIndex.includes("</head>"));
 check("limits: 11rem grid gone, 8.5rem present",
   !winLimits.includes("grid-cols-[11rem_minmax(0,1fr)]") && winLimits.includes("grid-cols-[8.5rem_minmax(0,1fr)]"));
 check("limits: text-3xl -> text-xl",
   !winLimits.includes("text-3xl font-semibold") && winLimits.includes("text-xl font-semibold"));
 check("server: custom_api injected", winServer.includes('id: "custom_api"'));
-check("server: no Antigravity snapshot (§2 skipped)", !winServer.includes("__t3SnapshotAgyOAuth"));
-check("server: no cache routes (§3 skipped)", !winServer.includes("__t3_cache_scan"));
-check("server: no SSH_CONNECTION injected", !winServer.includes("SSH_CONNECTION"));
-check("runtime: unchanged, no secret sync", !winRuntime.includes("__t3SyncAgyQuotaAuthV2"));
+check("server: Antigravity snapshot (§2) present", winServer.includes("__t3SnapshotAgyOAuth"));
+check("server: cache routes (§3) present", winServer.includes("__t3_cache_scan"));
+check("server: wincred helper present", winServer.includes("__t3ReadWinCred") && winServer.includes("CredReadW") && winServer.includes("gemini:antigravity"));
+check("server: wincred delete via cmdkey", winServer.includes("__t3DeleteWinCred") && winServer.includes("cmdkey"));
+check("server: Windows cache paths present", winServer.includes("LOCALAPPDATA") && winServer.includes("APPDATA"));
+check("runtime: secret sync present", winRuntime.includes("__t3SyncAgyQuotaAuthV2"));
+check("runtime: antigravity.exe binary matched", winRuntime.includes('"antigravity.exe"'));
+check("runtime: win32 credential branch present", winRuntime.includes('process.platform === "win32"') && winRuntime.includes("__t3ReadWinCred()"));
+syntaxCheckWinCredHelper(winServer);
+syntaxCheckCacheBlock(winServer);
+syntaxCheckRuntimeSync(winRuntime);
 
 console.log("== Windows layout: second run is idempotent ==");
 const winHashBefore2nd = crypto.createHash("sha256").update(fs.readFileSync(winAsar)).digest("hex");
@@ -191,7 +249,10 @@ const macRuntime = mac.files["apps/server/dist/runtime.mjs"];
 const macIndex = mac.files["apps/server/dist/client/index.html"];
 check("mac server: Antigravity snapshot present", macServer.includes("__t3SnapshotAgyOAuth"));
 check("mac server: cache routes present", macServer.includes("__t3_cache_scan"));
+check("mac server: wincred helper present (platform-guarded, shared code)", macServer.includes("__t3ReadWinCred"));
+check("mac server: macOS keychain branch kept", macServer.includes('"security"') && macServer.includes("find-generic-password"));
 check("mac runtime: secret sync present", macRuntime.includes("__t3SyncAgyQuotaAuthV2"));
+check("mac runtime: darwin keychain branch kept", macRuntime.includes('process.platform === "darwin"'));
 check("mac index: cacheCleanerAvailable true", macIndex.includes("cacheCleanerAvailable: true"));
 const expectedHash = crypto.createHash("sha256").update(mac.headerStr).digest("hex");
 const plistAfter = fs.readFileSync(macPlist, "utf8");

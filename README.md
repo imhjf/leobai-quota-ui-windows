@@ -1,8 +1,12 @@
 # t3code-quota-ui-windows
 
-Windows UI-only port of [Leobai03/t3code-quota-ui](https://github.com/Leobai03/t3code-quota-ui) v1.4.3 — the T3 Code quota UI patch, made to run on Windows.
+Windows port of [Leobai03/t3code-quota-ui](https://github.com/Leobai03/t3code-quota-ui) v1.4.3 — the T3 Code quota UI patch, made to run on Windows.
 
-Upstream is macOS-only. This port keeps the UI patches and drops the macOS-only parts (Keychain Antigravity isolation, macOS disk-cache cleaner). Details in [PORTING.md](PORTING.md).
+Upstream is macOS-only. This port keeps everything, including the two
+features first dropped for being macOS-only: Antigravity dual-account
+isolation (now via the Windows Credential Manager) and the disk-cache
+cleaner (now via Windows `%LOCALAPPDATA%` / `%APPDATA%` paths). Details
+in [PORTING.md](PORTING.md).
 
 ## Install (Windows)
 
@@ -20,6 +24,8 @@ Full instructions, scope, and what is still unverified: [README-WINDOWS.md](READ
 - Topbar quota pills, model-picker quota badges, burn-rate forecast
 - Stardust V18 starship effort slider + Composer V9 styling
 - Preview-pin annotations, custom API endpoint visibility
+- Antigravity dual-account OAuth isolation (Windows Credential Manager)
+- Disk-cache scan/clean with a toolbar button (Windows cache paths)
 
 ## Rollback
 

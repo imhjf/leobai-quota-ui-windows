@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 /**
- * T3 Code Quota & Compact UI Patcher — Windows UI-only port
+ * T3 Code Quota & Compact UI Patcher — Windows port
  * (based on Leobai03/t3code-quota-ui v1.4.3, HEAD 2eaab54, 2026-11-23;
  *  upstream file was macOS-only: install.sh, .app bundle, Info.plist,
- *  codesign, macOS Keychain Antigravity isolation, macOS cache cleaner.
- *  This port keeps the UI patches only — see PORTING.md for the full list
- *  of what is kept / dropped / changed. macOS behaviour is preserved
- *  when --platform darwin is passed or a .app bundle is given.)
+ *  codesign. This port runs on Windows (resources/app.asar, no plist)
+ *  and now includes the two features first dropped for being macOS-only:
+ *  Antigravity dual-account isolation (Windows Credential Manager
+ *  "gemini:antigravity" instead of the macOS Keychain) and the disk
+ *  cache cleaner (Windows %LOCALAPPDATA% / %APPDATA% paths instead of
+ *  ~/Library). See PORTING.md for the full list of what is kept /
+ *  dropped / changed. macOS behaviour is preserved when
+ *  --platform darwin is passed or a .app bundle is given.)
  *
  * T3 Code Quota & Compact UI Patcher v1.2.0 (macOS app.asar in-place enhancer)
  *
@@ -42,6 +46,57 @@ const __STARDUST_V18_JS = fs.existsSync(path.join(__SCRIPT_DIR, "stardust/v18-st
 const __STARDUST_V9_CSS = fs.existsSync(path.join(__SCRIPT_DIR, "stardust/v9-stardust.css"))
   ? fs.readFileSync(path.join(__SCRIPT_DIR, "stardust/v9-stardust.css"), "utf8")
   : "";
+
+// Windows Credential Manager read for the shared Antigravity sign-in.
+// go-keyring stores it as generic credential "gemini:antigravity" on
+// Windows (service:username target); upstream T3 reads it the same way
+// with ffi-rs CredReadW (apps/server/src/provider/antigravityUsageLimits.ts).
+// Try ffi-rs first (bundled with the T3 server), fall back to a
+// PowerShell P/Invoke CredReadW — no extra modules. Injected into both
+// the server bundle (§2 snapshot) and the runtime layer bundle (quota
+// sync), so it is one shared string constant.
+const WIN_CRED_HELPERS = `
+const __t3DecodeWinCred = (t) => {
+	if (typeof t !== "string" || t.length === 0) return "";
+	if (t.indexOf("go-keyring-base64:") === 0) { try { return Buffer.from(t.slice(18), "base64").toString("utf8"); } catch {} return ""; }
+	if (t.indexOf("go-keyring-encoded:") === 0) { try { return Buffer.from(t.slice(20), "hex").toString("utf8"); } catch {} return ""; }
+	return t;
+};
+const __t3ReadWinCred = () => {
+	try {
+		const __req = process.getBuiltinModule("node:module").createRequire(import.meta.url);
+		const __ffi = __req("ffi-rs");
+		__ffi.open({ library: "t3-advapi32", path: "advapi32.dll" });
+		__ffi.open({ library: "t3-kernel32", path: "kernel32.dll" });
+		const __copy = (into, from) => __ffi.load({ library: "t3-kernel32", funcName: "RtlMoveMemory", retType: __ffi.DataType.Void, paramsType: [__ffi.DataType.U8Array, __ffi.DataType.BigInt, __ffi.DataType.BigInt], paramsValue: [into, from, BigInt(into.length)] });
+		const __out = Buffer.alloc(8);
+		const __read = __ffi.load({ library: "t3-advapi32", funcName: "CredReadW", retType: __ffi.DataType.I32, paramsType: [__ffi.DataType.WString, __ffi.DataType.U32, __ffi.DataType.U32, __ffi.DataType.U8Array], paramsValue: ["gemini:antigravity", 1, 0, __out], errno: true });
+		if (__read.value === 0) { if (__read.errnoCode === 1168) return ""; throw new Error("CredReadW failed"); }
+		const __cred = __out.readBigUInt64LE();
+		try {
+			const __header = Buffer.alloc(48);
+			__copy(__header, __cred);
+			const __size = __header.readUInt32LE(32);
+			if (__size === 0) return "";
+			const __blob = Buffer.alloc(__size);
+			__copy(__blob, __header.readBigUInt64LE(40));
+			return __t3DecodeWinCred(__blob.toString("utf8"));
+		} finally {
+			__ffi.load({ library: "t3-advapi32", funcName: "CredFree", retType: __ffi.DataType.Void, paramsType: [__ffi.DataType.BigInt], paramsValue: [__cred] });
+		}
+	} catch {}
+	try {
+		const __cp2 = process.getBuiltinModule("node:child_process");
+		const __ps = "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class T3Cred { [DllImport(\\"advapi32.dll\\", CharSet=CharSet.Unicode, SetLastError=true)] public static extern bool CredRead(string t, int y, int f, out IntPtr c); [DllImport(\\"advapi32.dll\\")] public static extern void CredFree(IntPtr c); }' -Language CSharp; $p=[IntPtr]::Zero; if (-not [T3Cred]::CredRead('gemini:antigravity',1,0,[ref]$p)) { exit 0 }; $z=[Runtime.InteropServices.Marshal]::ReadInt32($p,32); $b=[Runtime.InteropServices.Marshal]::ReadIntPtr($p,40); $a=New-Object byte[] $z; [Runtime.InteropServices.Marshal]::Copy($b,$a,0,$z); [T3Cred]::CredFree($p); [Convert]::ToBase64String($a)";
+		const __b64 = __cp2.execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", __ps], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 20000 }).trim();
+		if (__b64) return __t3DecodeWinCred(Buffer.from(__b64, "base64").toString("utf8"));
+	} catch {}
+	return "";
+};
+const __t3DeleteWinCred = () => {
+	try { process.getBuiltinModule("node:child_process").execFileSync("cmdkey", ["/delete:gemini:antigravity"], { stdio: "ignore" }); } catch {}
+};
+`;
 
 function parseArgs(argv) {
   const opts = {
@@ -855,7 +910,7 @@ ${__STARDUST_V9_CSS}
       modal.innerHTML = "";
       const head = document.createElement("div");
       head.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;";
-      head.innerHTML = '<div><div style="font-size:15px;font-weight:700;">' + (zh ? "🧹 macOS 磁盘缓存清理中心" : "🧹 macOS Disk Cache Cleaner") + '</div><div style="font-size:11.5px;color:var(--v9-fg-2);margin-top:2px;">' + (zh ? "先预览各目录占用再确认清理 · 绝不触碰会话数据库、项目与账号凭证" : "Preview exact sizes before cleaning · never touches databases, threads, or auth tokens") + '</div></div>';
+      head.innerHTML = '<div><div style="font-size:15px;font-weight:700;">' + (zh ? "🧹 磁盘缓存清理中心" : "🧹 Disk Cache Cleaner") + '</div><div style="font-size:11.5px;color:var(--v9-fg-2);margin-top:2px;">' + (zh ? "先预览各目录占用再确认清理 · 绝不触碰会话数据库、项目与账号凭证" : "Preview exact sizes before cleaning · never touches databases, threads, or auth tokens") + '</div></div>';
       const closeBtn = document.createElement("button");
       closeBtn.type = "button";
       closeBtn.className = "t3-pin-bar-btn";
@@ -1116,9 +1171,9 @@ ${__STARDUST_V9_CSS}
     computeBurnForecast,
     getProviderQuota,
     buildTopbarPills,
-    // Windows UI-only port: false when the macOS cache-cleaner server routes
-    // were skipped, so the toolbar hides its button instead of calling a
-    // route that does not exist. macOS default stays true.
+    // Windows port: the cache-cleaner server routes now exist on Windows
+    // too (§3), so the toolbar button is always available. macOS default
+    // stays true.
     // NOTE: the interpolation on the next line is deliberate — this code
     // lives inside the runtime template literal, so the boolean must be
     // baked in at patch time; a bare opts ref here would be undefined
@@ -1557,7 +1612,7 @@ function patchChatUsageBundle(src, includeCacheButton = true) {
     if (!src.includes("openCacheCleaner")) {
       return src.replace(
         /return \(0,([A-Za-z0-9_$]+)\.jsxs\)\(\1\.Fragment,\{children:\[([\s\S]+?),__langSeg\]\}\);/,
-        `const __cacheBtn=(0,$1.jsx)("button",{type:"button",className:"t3-pin-bar-btn",title:isZh?"预览并清理 macOS 磁盘缓存":"Preview & clean macOS disk cache",onClick:()=>globalThis.__t3QuotaUi?.openCacheCleaner?.(),children:isZh?"🧹 缓存":"🧹 Cache"});return (0,$1.jsxs)($1.Fragment,{children:[$2,__langSeg,__cacheBtn]});`,
+        `const __cacheBtn=(0,$1.jsx)("button",{type:"button",className:"t3-pin-bar-btn",title:isZh?"预览并清理磁盘缓存":"Preview & clean disk cache",onClick:()=>globalThis.__t3QuotaUi?.openCacheCleaner?.(),children:isZh?"🧹 缓存":"🧹 Cache"});return (0,$1.jsxs)($1.Fragment,{children:[$2,__langSeg,__cacheBtn]});`,
       );
     }
     return src;
@@ -1972,7 +2027,7 @@ function __t3RenderToolbarToggles(compact){
   const __cacheBtn=globalThis.__t3QuotaUi?.cacheCleanerAvailable===false?null:(0,${jsxNs}.jsx)("button",{
     type:"button",
     className:"t3-pin-bar-btn",
-    title:isZh?"预览并清理 macOS 磁盘缓存":"Preview & clean macOS disk cache",
+    title:isZh?"预览并清理磁盘缓存":"Preview & clean disk cache",
     onClick:()=>globalThis.__t3QuotaUi?.openCacheCleaner?.(),
     children:isZh?"🧹 缓存":"🧹 Cache"
   });
@@ -2215,9 +2270,10 @@ function patchPreviewPanelBundle(src) {
 
 function patchServerBundle(src, opts = {}) {
   let out = src;
-  // Windows UI-only port: only §1 (custom_api visibility) applies here.
-  // §2 (macOS Keychain Antigravity isolation) and §3 (macOS disk-cache
-  // routes) are skipped entirely — see the early return after §1 below.
+  // §2 (Antigravity OAuth file isolation) and §3 (disk-cache routes) now
+  // run on Windows too, with platform branches inside the injected code
+  // (Windows Credential Manager instead of the macOS Keychain;
+  // %LOCALAPPDATA% / %APPDATA% instead of ~/Library). See PORTING.md.
 
   // 1. Surface custom Claude API endpoints cleanly in Usage -> Limits
   if (!out.includes('id: "custom_api"')) {
@@ -2227,13 +2283,12 @@ function patchServerBundle(src, opts = {}) {
     );
   }
 
-  if (opts.uiOnlyWindows === true) return out;
-
-  // 2. Per-instance Antigravity OAuth file isolation on macOS:
+  // 2. Per-instance Antigravity OAuth file isolation (macOS Keychain /
+  // Windows Credential Manager — same logic, different system store):
   //    - Only pass SSH_CONNECTION when this profile ALREADY has antigravity-oauth-token (so browser OAuth sign-in still works when signing in).
   //    - Auto-heal v1.1.2's overly aggressive readdirSync SSH_CONNECTION patch if present.
-  //    - Before starting a new sign-in on a profile without antigravity-oauth-token, if another profile already has its own file, clear shared macOS Keychain so Google browser OAuth opens cleanly for a second account.
-  //    - Right after onAuthenticated succeeds, snapshot the newly authorized macOS Keychain token into this profile's own antigravity-oauth-token file (0600) and drop stale acp_token.json so quota probe syncs immediately.
+  //    - Before starting a new sign-in on a profile without antigravity-oauth-token, if another profile already has its own file, clear the shared system credential store (macOS Keychain / Windows Credential Manager) so Google browser OAuth opens cleanly for a second account.
+  //    - Right after onAuthenticated succeeds, snapshot the newly authorized system-store token into this profile's own antigravity-oauth-token file (0600) and drop stale acp_token.json so quota probe syncs immediately.
   const safeSshExpr = `...(auth.authMethod === "oauth-personal" && (() => { try { return process.getBuiltinModule("node:fs").existsSync(profile.acpDirectory + "/antigravity-oauth-token"); } catch { return false; } })() ? { SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0" } : {}),`;
   if (out.includes("readdirSync(__p.dirname(profile.geminiHome))")) {
     out = out.replace(
@@ -2250,16 +2305,17 @@ function patchServerBundle(src, opts = {}) {
   if (out.includes("onAuthenticated: (started, runtime) =>") && !out.includes("__t3SnapshotAgyOAuth")) {
     out = out.replace(
       `const authFlow = yield* makeAntigravityAuth({\n\t\t\tinstanceId,\n\t\t\tmakeRuntime: makeDisposableRuntime,\n\t\t\tonAuthenticated: (started, runtime) => suspend(() => provider.onSignedIn).pipe(andThen(publishCatalog(started, runtime))),\n\t\t\tonSignedOut: suspend(() => provider.onSignedOut),`,
-      `const __t3SnapshotAgyOAuth = () => {
+      `${WIN_CRED_HELPERS}
+		const __t3SnapshotAgyOAuth = () => {
 			try {
-				if (process.platform !== "darwin") return;
+				if (process.platform !== "darwin" && process.platform !== "win32") return;
 				const __fs = process.getBuiltinModule("node:fs");
 				const __p = process.getBuiltinModule("node:path");
 				const __cp = process.getBuiltinModule("node:child_process");
 				const __oauthPath = __p.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token");
 				const __acpPath = __p.join(profileDirectory, "antigravity-acp", "acp_token.json");
 				if (!__fs.existsSync(__oauthPath)) {
-					const __kc = __cp.execFileSync("security", ["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+					const __kc = process.platform === "win32" ? __t3ReadWinCred() : __cp.execFileSync("security", ["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 					const __json = __kc.startsWith("go-keyring-base64:") ? Buffer.from(__kc.slice(18), "base64").toString("utf8") : __kc;
 					if (__json.startsWith("{") && __json.includes("refresh_token")) {
 						__fs.mkdirSync(__p.dirname(__oauthPath), { recursive: true });
@@ -2281,7 +2337,7 @@ function patchServerBundle(src, opts = {}) {
 		};
 		const __t3PrepareAgySignIn = () => {
 			try {
-				if (process.platform !== "darwin") return;
+				if (process.platform !== "darwin" && process.platform !== "win32") return;
 				const __fs = process.getBuiltinModule("node:fs");
 				const __p = process.getBuiltinModule("node:path");
 				const __cp = process.getBuiltinModule("node:child_process");
@@ -2292,7 +2348,7 @@ function patchServerBundle(src, opts = {}) {
 				const __parent = __p.dirname(profileDirectory);
 				const __siblings = __fs.readdirSync(__parent).filter((d) => !d.startsWith(".") && __p.join(__parent, d) !== profileDirectory);
 				if (__siblings.some((d) => __fs.existsSync(__p.join(__parent, d, "antigravity-acp", "antigravity-oauth-token")))) {
-					try { __cp.execFileSync("security", ["delete-generic-password", "-s", "gemini", "-a", "antigravity"], { stdio: "ignore" }); } catch {}
+					try { if (process.platform === "win32") __t3DeleteWinCred(); else __cp.execFileSync("security", ["delete-generic-password", "-s", "gemini", "-a", "antigravity"], { stdio: "ignore" }); } catch {}
 				}
 			} catch {}
 		};
@@ -2304,7 +2360,8 @@ function patchServerBundle(src, opts = {}) {
     );
   }
 
-  // 3. v1.4.0 Local macOS Disk Cache Preview & Safe Cleanup API inside layerAssetRoute
+  // 3. v1.4.0 Local Disk Cache Preview & Safe Cleanup API inside layerAssetRoute
+  // (macOS ~/Library, Windows %LOCALAPPDATA% / %APPDATA% — see PORTING.md)
   if (out.includes("const layerAssetRoute =") && !out.includes("__t3_cache_scan")) {
     out = out.replace(
       `const suffix = url.value.pathname.slice(\`\${ASSET_ROUTE_PREFIX}/\`.length);`,
@@ -2328,16 +2385,16 @@ function patchServerBundle(src, opts = {}) {
 			} catch {}
 			const libCaches = [];
 			try {
-				const lc = __p.join(__home, "Library", "Caches");
+				const lc = process.platform === "win32" ? (process.env.LOCALAPPDATA || __p.join(__home, "AppData", "Local")) : __p.join(__home, "Library", "Caches");
 				for (const d of __fs.readdirSync(lc)) {
-					if (/^(t3|com\\.t3tools|t3code)/i.test(d)) libCaches.push(__p.join(lc, d));
+					if (/^(t3|com\\.t3tools|t3code|T3 Code)/i.test(d)) libCaches.push(__p.join(lc, d));
 				}
 			} catch {}
 			const gpuCaches = [];
 			try {
-				const asDir = __p.join(__home, "Library", "Application Support");
+				const asDir = process.platform === "win32" ? (process.env.APPDATA || __p.join(__home, "AppData", "Roaming")) : __p.join(__home, "Library", "Application Support");
 				for (const d of __fs.readdirSync(asDir)) {
-					if (/^t3/i.test(d)) {
+					if (/^(t3|T3 Code)/i.test(d)) {
 						for (const sub of ["GPUCache", "Code Cache", "Cache", "DawnGraphiteCache", "DawnWebGPUCache"]) {
 							const sp = __p.join(asDir, d, sub);
 							if (__fs.existsSync(sp)) gpuCaches.push(sp);
@@ -2346,11 +2403,11 @@ function patchServerBundle(src, opts = {}) {
 				}
 			} catch {}
 			return [
-				{ id: "t3-logs", labelZh: "T3 运行日志", labelEn: "T3 Runtime Logs", descZh: "客户端与服务端历史日志文件", descEn: "Client & server historical log files", displayPath: "~/.t3/userdata/logs", dirs: [__p.join(__home, ".t3", "userdata", "logs")] },
-				{ id: "agy-logs", labelZh: "Antigravity 进程日志", labelEn: "Antigravity ACP Logs", descZh: "多实例 ACP 历史调试日志", descEn: "Historical ACP server debug logs", displayPath: "~/.t3/userdata/providers/antigravity/*/antigravity-acp/log", dirs: agyLogs },
-				{ id: "agy-cache", labelZh: "Antigravity 临时缓存", labelEn: "Antigravity Temp Cache", descZh: "可安全重建的临时运行缓存（不动登录凭证）", descEn: "Rebuildable runtime cache (keeps auth tokens)", displayPath: "~/.t3/userdata/providers/antigravity/*/antigravity-acp/cache", dirs: agyCaches },
-				{ id: "app-caches", labelZh: "macOS 应用系统缓存", labelEn: "macOS App Caches", descZh: "系统级缓存与更新残留包", descEn: "System-level caches & updater artifacts", displayPath: "~/Library/Caches/t3*", dirs: libCaches },
-				{ id: "electron-gpu", labelZh: "Electron GPU / 编译缓存", labelEn: "Electron GPU & Code Cache", descZh: "Chromium 渲染与 JS 字节码缓存", descEn: "Chromium GPU & JS bytecode cache", displayPath: "~/Library/Application Support/t3*/{GPUCache,Code Cache,Cache}", dirs: gpuCaches }
+				{ id: "t3-logs", labelZh: "T3 运行日志", labelEn: "T3 Runtime Logs", descZh: "客户端与服务端历史日志文件", descEn: "Client & server historical log files", displayPath: process.platform === "win32" ? "%USERPROFILE%\\\\.t3\\\\userdata\\\\logs" : "~/.t3/userdata/logs", dirs: [__p.join(__home, ".t3", "userdata", "logs")] },
+				{ id: "agy-logs", labelZh: "Antigravity 进程日志", labelEn: "Antigravity ACP Logs", descZh: "多实例 ACP 历史调试日志", descEn: "Historical ACP server debug logs", displayPath: process.platform === "win32" ? "%USERPROFILE%\\\\.t3\\\\userdata\\\\providers\\\\antigravity\\\\*\\\\antigravity-acp\\\\log" : "~/.t3/userdata/providers/antigravity/*/antigravity-acp/log", dirs: agyLogs },
+				{ id: "agy-cache", labelZh: "Antigravity 临时缓存", labelEn: "Antigravity Temp Cache", descZh: "可安全重建的临时运行缓存（不动登录凭证）", descEn: "Rebuildable runtime cache (keeps auth tokens)", displayPath: process.platform === "win32" ? "%USERPROFILE%\\\\.t3\\\\userdata\\\\providers\\\\antigravity\\\\*\\\\antigravity-acp\\\\cache" : "~/.t3/userdata/providers/antigravity/*/antigravity-acp/cache", dirs: agyCaches },
+				{ id: "app-caches", labelZh: "应用系统缓存", labelEn: "App Caches", descZh: "系统级缓存与更新残留包", descEn: "System-level caches & updater artifacts", displayPath: process.platform === "win32" ? "%LOCALAPPDATA%\\\\t3*" : "~/Library/Caches/t3*", dirs: libCaches },
+				{ id: "electron-gpu", labelZh: "Electron GPU / 编译缓存", labelEn: "Electron GPU & Code Cache", descZh: "Chromium 渲染与 JS 字节码缓存", descEn: "Chromium GPU & JS bytecode cache", displayPath: process.platform === "win32" ? "%APPDATA%\\\\t3*\\\\{GPUCache,Code Cache,Cache}" : "~/Library/Application Support/t3*/{GPUCache,Code Cache,Cache}", dirs: gpuCaches }
 			];
 		};
 		const __statDir = (dir) => {
@@ -2427,6 +2484,7 @@ function patchRuntimeLayerBundle(src) {
 
   // Dynamically discovers & OAuth-verifies the exact 35-char GOCSPX client secret from local antigravity binary
   const helperBlock = `${anchor}
+	${WIN_CRED_HELPERS}
 	let __agyClientMetaCache = null;
 	const __isValidAgyClientSecret = (s) => typeof s === "string" && s.length === 35 && /^GOCS[P]X-[A-Za-z0-9_-]{28}$/.test(s);
 	const __isValidAgyClientId = (id) => typeof id === "string" && id.endsWith(".apps.googleusercontent.com") && !id.startsWith("8843549");
@@ -2444,7 +2502,7 @@ function patchRuntimeLayerBundle(src) {
 				const full = nodePath.join(curDir, entry.name);
 				if (entry.isDirectory()) {
 					stack.push(full);
-				} else if (entry.name === "antigravity") {
+				} else if (entry.name === "antigravity" || entry.name === "antigravity.exe") {
 					try {
 						const bin = nodeFs.readFileSync(full, "latin1");
 						cids = [...new Set(bin.match(/\\d{10,}-[a-z0-9]{20,}\\.apps\\.googleusercontent\\.com/g) || [])];
@@ -2507,6 +2565,14 @@ function patchRuntimeLayerBundle(src) {
 					const jsonStr = kc.startsWith("go-keyring-base64:") ? Buffer.from(kc.slice(18), "base64").toString("utf8") : kc;
 					const parsed = JSON.parse(jsonStr);
 					refresh = parsed?.token?.refresh_token || parsed?.refresh_token || null;
+				} catch {}
+			} else if (process.platform === "win32") {
+				try {
+					const wkc = __t3ReadWinCred();
+					if (wkc) {
+						const parsed = JSON.parse(wkc);
+						refresh = parsed?.token?.refresh_token || parsed?.refresh_token || null;
+					}
 				} catch {}
 			}
 			if (typeof refresh !== "string" || refresh.length === 0) return;
@@ -2615,16 +2681,17 @@ function main() {
   const appPath = resolved.appPath;
   const asarPath = resolved.asarPath;
   const plistPath = resolved.plistPath;
-  // Windows UI-only mode: forced by --platform win32, by a Windows-style
+  // Windows mode: forced by --platform win32, by a Windows-style
   // layout (resources/app.asar, no Info.plist), or by running on Windows.
-  // In this mode the macOS-only server patches are skipped (see §6 above
-  // and the runtime-layer skip below); macOS keeps the upstream behaviour.
+  // The server patches (§2 Antigravity isolation, §3 cache routes) now
+  // have Windows variants (Credential Manager / %LOCALAPPDATA%); macOS
+  // keeps the upstream behaviour.
   const windowsUiOnly =
     opts.platform === "win32" || resolved.isWindows || process.platform === "win32";
   if (opts.platform === "darwin" && resolved.isWindows) {
-    console.log("[t3code-quota-ui] Warning: --platform darwin with a Windows layout; treating as Windows UI-only.");
+    console.log("[t3code-quota-ui] Warning: --platform darwin with a Windows layout; treating as Windows.");
   }
-  console.log(`[t3code-quota-ui] Layout: ${resolved.label}${windowsUiOnly ? " (Windows UI-only mode)" : ""}`);
+  console.log(`[t3code-quota-ui] Layout: ${resolved.label}${windowsUiOnly ? " (Windows mode)" : ""}`);
 
   const buf = fs.readFileSync(asarPath);
   const picklePayloadSize = buf.readUInt32LE(4);
@@ -2660,7 +2727,7 @@ function main() {
     let html = readText(indexHtmlRel);
     html = html.replace(/<!-- T3_QUOTA_UI_START -->[\s\S]*?<!-- T3_QUOTA_UI_END -->\n?/g, "");
     html = html.replace(/<script>\s*\(function\(\)\{\s*const DICT = \{[\s\S]*?<\/script>(?=<\/head>)/g, "");
-    const block = buildInjectedHeadBlock(opts.lang, { cacheCleanerAvailable: !windowsUiOnly });
+    const block = buildInjectedHeadBlock(opts.lang, { cacheCleanerAvailable: true });
     html = html.replace("</head>", `${block}</head>`);
     writeTextIfChanged(indexHtmlRel, html, `index-head(${opts.lang})`);
   }
@@ -2703,7 +2770,7 @@ function main() {
       updated.includes("usage-page-preferences:v1") &&
       (updated.includes("Cost by type") || updated.includes("按类型费用"))
     ) {
-      updated = patchChatUsageBundle(updated, !windowsUiOnly);
+      updated = patchChatUsageBundle(updated, true);
     }
 
     if (
@@ -2758,13 +2825,14 @@ function main() {
     let updated = text;
 
     if (updated.includes("AGY_ACP_FORCE_FILE_STORAGE") || updated.includes("customApiEndpoint")) {
-      updated = patchServerBundle(updated, { uiOnlyWindows: windowsUiOnly });
+      updated = patchServerBundle(updated);
     }
-    // Windows UI-only port: skip patchRuntimeLayerBundle entirely. It exists
-    // to discover & OAuth-verify a 35-char GOCSPX client secret from the local
-    // Antigravity binary and sync acp_token.json — macOS Keychain code with no
-    // Windows equivalent in this port, and out of the UI-only scope.
-    if (!windowsUiOnly && updated.includes('"antigravity-acp", "acp_token.json"')) {
+    // Runtime-layer sync also runs on Windows now: it discovers &
+    // OAuth-verifies the 35-char GOCSPX client secret from the local
+    // Antigravity binary (antigravity.exe on Windows) and syncs
+    // acp_token.json; the system-store fallback reads the Windows
+    // Credential Manager instead of the macOS Keychain.
+    if (updated.includes('"antigravity-acp", "acp_token.json"')) {
       updated = patchRuntimeLayerBundle(updated);
     }
 
