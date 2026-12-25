@@ -24,6 +24,7 @@ Full instructions, scope, and what is still unverified: [README-WINDOWS.md](READ
 - Topbar quota pills, model-picker quota badges, burn-rate forecast
 - Stardust V18 starship effort slider + Composer V9 styling
 - Preview-pin annotations, custom API endpoint visibility
+- Magpie API wallet balances in Usage → Limits (reads the local Magpie snapshot; no API keys copied)
 - Antigravity dual-account OAuth isolation (Windows Credential Manager)
 - Disk-cache scan/clean with a toolbar button (Windows cache paths)
 

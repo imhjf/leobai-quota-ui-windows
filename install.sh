@@ -19,7 +19,7 @@
 
 set -euo pipefail
 
-REPO_RAW_BASE="https://raw.githubusercontent.com/Leobai03/t3code-quota-ui/main"
+REPO_RAW_BASE="https://raw.githubusercontent.com/imhjf/leobai-quota-ui-windows/main"
 BACKUP_ROOT="${HOME}/.t3/quota-ui-backups"
 
 LANG_MODE="zh"
@@ -103,6 +103,7 @@ resolve_script() {
     mkdir -p "${WORK_TMP}/stardust"
     curl -fsSL "${REPO_RAW_BASE}/scripts/stardust/v18-starship-scenes.js" -o "${WORK_TMP}/stardust/v18-starship-scenes.js"
     curl -fsSL "${REPO_RAW_BASE}/scripts/stardust/v9-stardust.css" -o "${WORK_TMP}/stardust/v9-stardust.css"
+    curl -fsSL "${REPO_RAW_BASE}/scripts/magpie-balance-server.mjs" -o "${WORK_TMP}/magpie-balance-server.mjs"
   fi
   printf '%s\n' "${dest}"
 }
@@ -165,9 +166,11 @@ fi
 if [[ -z "${TARGET_APP}" ]]; then
   CANDIDATES=(
     "/Applications/t3 (Beta).app"
+    "/Applications/T3 Code (Nightly).app"
     "/Applications/T3 Code (Beta).app"
     "/Applications/T3 Code.app"
     "${HOME}/Applications/t3 (Beta).app"
+    "${HOME}/Applications/T3 Code (Nightly).app"
     "${HOME}/Applications/T3 Code (Beta).app"
     "${HOME}/Applications/T3 Code.app"
   )

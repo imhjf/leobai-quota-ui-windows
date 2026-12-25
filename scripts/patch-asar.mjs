@@ -46,6 +46,7 @@ const __STARDUST_V18_JS = fs.existsSync(path.join(__SCRIPT_DIR, "stardust/v18-st
 const __STARDUST_V9_CSS = fs.existsSync(path.join(__SCRIPT_DIR, "stardust/v9-stardust.css"))
   ? fs.readFileSync(path.join(__SCRIPT_DIR, "stardust/v9-stardust.css"), "utf8")
   : "";
+const __MAGPIE_BALANCE_SERVER = fs.readFileSync(path.join(__SCRIPT_DIR, "magpie-balance-server.mjs"), "utf8");
 
 // Windows Credential Manager read for the shared Antigravity sign-in.
 // go-keyring stores it as generic credential "gemini:antigravity" on
@@ -652,6 +653,7 @@ ${__STARDUST_V9_CSS}
   function emitChange() {
     syncDataset();
     if (document.body) applyDomI18n(document.body);
+    renderMagpieBalances();
     window.dispatchEvent(
       new CustomEvent("t3-quota-ui:change", {
         detail: { lang: getLang(), currency: getCurrency(), rate: getRate() }
@@ -1142,6 +1144,100 @@ ${__STARDUST_V9_CSS}
     return () => __pinState.listeners.delete(fn);
   }
 
+  let __magpieBalanceState = { loading: false, loaded: false, available: true, items: [], error: "" };
+  async function loadMagpieBalances(force = false) {
+    if (__magpieBalanceState.loading || (__magpieBalanceState.loaded && !force)) return;
+    __magpieBalanceState.loading = true;
+    __magpieBalanceState.error = "";
+    renderMagpieBalances();
+    try {
+      const resp = await fetch("/api/assets/__t3_magpie_balances", { cache: "no-store" });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "Magpie balance request failed");
+      __magpieBalanceState.available = data.available !== false;
+      __magpieBalanceState.items = Array.isArray(data.items) ? data.items : [];
+      __magpieBalanceState.loaded = true;
+    } catch (error) {
+      __magpieBalanceState.error = String(error?.message || error);
+    } finally {
+      __magpieBalanceState.loading = false;
+      renderMagpieBalances();
+    }
+  }
+  function renderMagpieBalances() {
+    const root = document.getElementById("t3-magpie-balances");
+    if (!root) return;
+    const zh = getLang() === "zh";
+    root.innerHTML = "";
+    if (!__magpieBalanceState.available) { root.remove(); return; }
+    const head = document.createElement("div");
+    head.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;";
+    const title = document.createElement("h2");
+    title.style.cssText = "font-size:13px;font-weight:600;margin:0;";
+    title.textContent = zh ? "API 钱包余额 · Magpie" : "API Wallet Balances · Magpie";
+    const refresh = document.createElement("button");
+    refresh.type = "button";
+    refresh.className = "t3-pin-bar-btn";
+    refresh.textContent = __magpieBalanceState.loading ? (zh ? "刷新中…" : "Refreshing…") : (zh ? "刷新" : "Refresh");
+    refresh.disabled = __magpieBalanceState.loading;
+    refresh.onclick = () => loadMagpieBalances(true);
+    head.append(title, refresh);
+    root.appendChild(head);
+    if (__magpieBalanceState.error) {
+      const error = document.createElement("div");
+      error.style.cssText = "font-size:12px;color:var(--v9-bad);";
+      error.textContent = __magpieBalanceState.error;
+      root.appendChild(error);
+      return;
+    }
+    const grid = document.createElement("div");
+    grid.className = "t3-quota-grid";
+    for (const item of __magpieBalanceState.items) {
+      const card = document.createElement("div");
+      card.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;padding:12px;border:0.5px solid var(--v9-hair);border-radius:10px;";
+      const label = document.createElement("div");
+      label.style.cssText = "min-width:0;";
+      const name = document.createElement("div");
+      name.style.cssText = "font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+      name.textContent = item.name;
+      name.title = item.user ? item.name + " · " + item.user : item.name;
+      const account = document.createElement("div");
+      account.style.cssText = "font-size:10.5px;color:var(--v9-fg-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+      account.textContent = item.user || item.provider;
+      label.append(name, account);
+      const balance = document.createElement("div");
+      balance.style.cssText = "flex-shrink:0;font-size:18px;font-weight:650;font-variant-numeric:tabular-nums;";
+      balance.textContent = item.balance;
+      card.append(label, balance);
+      grid.appendChild(card);
+    }
+    if (__magpieBalanceState.items.length === 0 && __magpieBalanceState.loaded) {
+      const empty = document.createElement("div");
+      empty.style.cssText = "font-size:12px;color:var(--v9-fg-2);";
+      empty.textContent = zh ? "Magpie 暂无可显示的钱包余额。" : "No wallet balances are available in Magpie.";
+      root.appendChild(empty);
+    }
+    root.appendChild(grid);
+  }
+  function syncMagpieBalances() {
+    const sections = document.querySelector(".t3-quota-sections");
+    if (!sections) {
+      document.getElementById("t3-magpie-balances")?.remove();
+      return;
+    }
+    if (!__magpieBalanceState.available) return;
+    let root = document.getElementById("t3-magpie-balances");
+    if (!root) {
+      root = document.createElement("section");
+      root.id = "t3-magpie-balances";
+      root.className = "t3-quota-section";
+      root.setAttribute("data-quota-ui-managed", "true");
+      sections.appendChild(root);
+      renderMagpieBalances();
+      loadMagpieBalances();
+    }
+  }
+
   const api = {
     getLang,
     isZh: () => getLang() === "zh",
@@ -1180,6 +1276,7 @@ ${__STARDUST_V9_CSS}
     // in the browser and break the whole injected runtime.
     cacheCleanerAvailable: ${opts.cacheCleanerAvailable !== false},
     openCacheCleaner,
+    refreshMagpieBalances: () => loadMagpieBalances(true),
     togglePreviewPins,
     sendPreviewPins,
     subscribePreviewPins,
@@ -1199,12 +1296,14 @@ ${__STARDUST_V9_CSS}
 
   window.addEventListener("DOMContentLoaded", () => {
     applyDomI18n(document.body);
+    syncMagpieBalances();
     let raf = 0;
     const obs = new MutationObserver(() => {
       if (raf) return;
       raf = requestAnimationFrame(() => {
         raf = 0;
         applyDomI18n(document.body);
+        syncMagpieBalances();
       });
     });
     obs.observe(document.body, { childList: true, subtree: true });
@@ -2270,6 +2369,21 @@ function patchPreviewPanelBundle(src) {
 
 function patchServerBundle(src, opts = {}) {
   let out = src;
+  if (!out.includes("__t3_magpie_balances") && out.includes("const Hk=`/api/assets`")) {
+    out = out.replace(
+      /(let ([A-Za-z_$][\w$]*)=([A-Za-z_$][\w$]*)\.value\.pathname\.slice\(`\$\{Hk\}\/`\.length\),[A-Za-z_$][\w$]*=[A-Za-z_$][\w$]*\.indexOf\(`\/`\);)/,
+      `$1
+      ${__MAGPIE_BALANCE_SERVER}
+      if ($2 === "__t3_magpie_balances") {
+        try {
+          const __os = process.getBuiltinModule("node:os");
+          return k4(JSON.stringify(__t3ReadMagpieBalances(__os.homedir())), { status: 200, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+        } catch {
+          return k4(JSON.stringify({ available: false, items: [], error: "Magpie 余额快照读取失败" }), { status: 500, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+        }
+      }`,
+    );
+  }
   // §2 (Antigravity OAuth file isolation) and §3 (disk-cache routes) now
   // run on Windows too, with platform branches inside the injected code
   // (Windows Credential Manager instead of the macOS Keychain;
@@ -2366,6 +2480,15 @@ function patchServerBundle(src, opts = {}) {
     out = out.replace(
       `const suffix = url.value.pathname.slice(\`\${ASSET_ROUTE_PREFIX}/\`.length);`,
       `const suffix = url.value.pathname.slice(\`\${ASSET_ROUTE_PREFIX}/\`.length);
+	${__MAGPIE_BALANCE_SERVER}
+	if (suffix === "__t3_magpie_balances") {
+		try {
+			const __os = process.getBuiltinModule("node:os");
+			return text$4(JSON.stringify(__t3ReadMagpieBalances(__os.homedir())), { status: 200, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+		} catch {
+			return text$4(JSON.stringify({ available: false, items: [], error: "Magpie 余额快照读取失败" }), { status: 500, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+		}
+	}
 	if (suffix === "__t3_cache_scan" || suffix === "__t3_cache_clean") {
 		const __fs = process.getBuiltinModule("node:fs");
 		const __p = process.getBuiltinModule("node:path");
@@ -2824,7 +2947,7 @@ function main() {
     let text = readText(rel);
     let updated = text;
 
-    if (updated.includes("AGY_ACP_FORCE_FILE_STORAGE") || updated.includes("customApiEndpoint")) {
+    if (updated.includes("AGY_ACP_FORCE_FILE_STORAGE") || updated.includes("customApiEndpoint") || updated.includes("const Hk=`/api/assets`")) {
       updated = patchServerBundle(updated);
     }
     // Runtime-layer sync also runs on Windows now: it discovers &

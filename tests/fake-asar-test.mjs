@@ -125,6 +125,8 @@ const FAKE_FILES = {
   "apps/server/dist/runtime.mjs":
     'const tokenPath = path.join(input.profileDirectory, "antigravity-acp", "acp_token.json");\n' +
     'const startedGeneration = generation;\n',
+  "apps/server/dist/modern.mjs":
+    'const Hk=`/api/assets`;const route=function*(){let e=yield*a4,t=Gb(e);let n=t.value.pathname.slice(`${Hk}/`.length),r=n.indexOf(`/`);return k4(`Not Found`,{status:404})};',
 };
 
 function runPatcher(args) {
@@ -199,14 +201,19 @@ const winIndex = win.files["apps/server/dist/client/index.html"];
 const winLimits = win.files["apps/server/dist/client/assets/limits-abc123.js"];
 const winServer = win.files["apps/server/dist/server.mjs"];
 const winRuntime = win.files["apps/server/dist/runtime.mjs"];
+const winModern = win.files["apps/server/dist/modern.mjs"];
 check("index.html injected once", (winIndex.match(/T3_QUOTA_UI_START/g) || []).length === 1);
 check("index.html has cacheCleanerAvailable:true", winIndex.includes("cacheCleanerAvailable: true"));
+check("index.html has Magpie wallet panel", winIndex.includes("t3-magpie-balances") && winIndex.includes("API Wallet Balances · Magpie"));
 check("index.html still has </head> after block", winIndex.includes("</head>"));
 check("limits: 11rem grid gone, 8.5rem present",
   !winLimits.includes("grid-cols-[11rem_minmax(0,1fr)]") && winLimits.includes("grid-cols-[8.5rem_minmax(0,1fr)]"));
 check("limits: text-3xl -> text-xl",
   !winLimits.includes("text-3xl font-semibold") && winLimits.includes("text-xl font-semibold"));
 check("server: custom_api injected", winServer.includes('id: "custom_api"'));
+check("server: Magpie balance route present", winServer.includes('suffix === "__t3_magpie_balances"') && winServer.includes("__t3ReadMagpieBalances"));
+check("server: current Nightly Magpie balance route present", winModern.includes('n === "__t3_magpie_balances"') && winModern.includes("return k4(JSON.stringify(__t3ReadMagpieBalances"));
+checkSyntax("current Nightly server bundle parses (node --check)", winModern);
 check("server: Antigravity snapshot (§2) present", winServer.includes("__t3SnapshotAgyOAuth"));
 check("server: cache routes (§3) present", winServer.includes("__t3_cache_scan"));
 check("server: wincred helper present", winServer.includes("__t3ReadWinCred") && winServer.includes("CredReadW") && winServer.includes("gemini:antigravity"));
